@@ -1,0 +1,215 @@
+import javax.swing.*;
+import javax.swing.table.DefaultTableModel;
+import java.awt.*;
+import java.awt.event.*;
+import java.sql.*;
+
+public class LibraryApp extends JFrame {
+    private static final String DB_URL = "jdbc:mysql://localhost:3306/library_db?useSSL=false&serverTimezone=UTC";
+    private static final String DB_USER = "root"; // Change as needed
+    private static final String DB_PASSWORD = ""; // Change as needed
+
+    private JTable booksTable;
+    private DefaultTableModel booksTableModel;
+    private JLabel userLabel;
+    private boolean isAdmin = false;
+    private int userId;
+    private String username;
+
+    public LibraryApp(int userId, String username, boolean isAdmin) {
+        super("Library System");
+        this.isAdmin = isAdmin;
+        this.userId = userId;
+        this.username = username;
+
+        setDefaultCloseOperation(EXIT_ON_CLOSE);
+        setSize(700, 450);
+        setLocationRelativeTo(null);
+
+        userLabel = new JLabel("Logged in as: " + username + (isAdmin ? " (Admin)" : " (Student)"));
+        booksTableModel = new DefaultTableModel(new Object[]{"ID", "Title", "Author", "Available", "Borrowed By"}, 0) {
+            public boolean isCellEditable(int row, int column) { return false; }
+        };
+        booksTable = new JTable(booksTableModel);
+        JScrollPane scrollPane = new JScrollPane(booksTable);
+
+        JButton refreshButton = new JButton("Refresh");
+        refreshButton.addActionListener(e -> fetchBooks());
+
+        JPanel topPanel = new JPanel(new BorderLayout());
+        topPanel.add(userLabel, BorderLayout.WEST);
+        topPanel.add(refreshButton, BorderLayout.EAST);
+
+        JPanel bottomPanel = new JPanel();
+        if (isAdmin) {
+            JButton addBookButton = new JButton("Add Book");
+            addBookButton.addActionListener(e -> addBook());
+            bottomPanel.add(addBookButton);
+        } else {
+            JButton borrowButton = new JButton("Borrow Book");
+            borrowButton.addActionListener(e -> borrowBook());
+            JButton returnButton = new JButton("Return Book");
+            returnButton.addActionListener(e -> returnBook());
+            bottomPanel.add(borrowButton);
+            bottomPanel.add(returnButton);
+        }
+
+        add(topPanel, BorderLayout.NORTH);
+        add(scrollPane, BorderLayout.CENTER);
+        add(bottomPanel, BorderLayout.SOUTH);
+
+        fetchBooks();
+    }
+
+    private void fetchBooks() {
+        booksTableModel.setRowCount(0);
+        String sql = "SELECT b.id, b.title, b.author, b.available, u.username as borrowed_by " +
+                     "FROM books b " +
+                     "LEFT JOIN borrows br ON b.id = br.book_id AND br.returned_at IS NULL " +
+                     "LEFT JOIN users u ON br.user_id = u.id";
+        try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD);
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(sql)) {
+            while (rs.next()) {
+                booksTableModel.addRow(new Object[]{
+                        rs.getInt("id"),
+                        rs.getString("title"),
+                        rs.getString("author"),
+                        rs.getBoolean("available") ? "Yes" : "No",
+                        rs.getString("borrowed_by") == null ? "" : rs.getString("borrowed_by")
+                });
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(this, "Error loading books: " + ex.getMessage());
+        }
+    }
+
+    private void addBook() {
+        JTextField titleField = new JTextField();
+        JTextField authorField = new JTextField();
+        Object[] message = {
+                "Title:", titleField,
+                "Author:", authorField
+        };
+        int option = JOptionPane.showConfirmDialog(this, message, "Add Book", JOptionPane.OK_CANCEL_OPTION);
+        if (option == JOptionPane.OK_OPTION) {
+            String title = titleField.getText().trim();
+            String author = authorField.getText().trim();
+            if (!title.isEmpty() && !author.isEmpty()) {
+                try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD);
+                     PreparedStatement ps = conn.prepareStatement(
+                             "INSERT INTO books (title, author) VALUES (?, ?)")) {
+                    ps.setString(1, title);
+                    ps.setString(2, author);
+                    ps.executeUpdate();
+                    fetchBooks();
+                } catch (SQLException ex) {
+                    JOptionPane.showMessageDialog(this, "Error adding book: " + ex.getMessage());
+                }
+            } else {
+                JOptionPane.showMessageDialog(this, "Title and Author are required.");
+            }
+        }
+    }
+
+    private void borrowBook() {
+        int selectedRow = booksTable.getSelectedRow();
+        if (selectedRow == -1) {
+            JOptionPane.showMessageDialog(this, "Select a book to borrow.");
+            return;
+        }
+        int bookId = (int) booksTableModel.getValueAt(selectedRow, 0);
+        String available = (String) booksTableModel.getValueAt(selectedRow, 3);
+        String borrowedBy = (String) booksTableModel.getValueAt(selectedRow, 4);
+        if ("No".equals(available)) {
+            JOptionPane.showMessageDialog(this, "Book is not available.");
+            return;
+        }
+        try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
+            // Mark book as not available
+            PreparedStatement ps1 = conn.prepareStatement("UPDATE books SET available = FALSE WHERE id = ?");
+            ps1.setInt(1, bookId);
+            ps1.executeUpdate();
+            // Add borrow record
+            PreparedStatement ps2 = conn.prepareStatement("INSERT INTO borrows (user_id, book_id) VALUES (?, ?)");
+            ps2.setInt(1, userId);
+            ps2.setInt(2, bookId);
+            ps2.executeUpdate();
+            JOptionPane.showMessageDialog(this, "Book borrowed successfully!");
+            fetchBooks();
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(this, "Error borrowing book: " + ex.getMessage());
+        }
+    }
+
+    private void returnBook() {
+        int selectedRow = booksTable.getSelectedRow();
+        if (selectedRow == -1) {
+            JOptionPane.showMessageDialog(this, "Select a book to return.");
+            return;
+        }
+        int bookId = (int) booksTableModel.getValueAt(selectedRow, 0);
+        String borrowedBy = (String) booksTableModel.getValueAt(selectedRow, 4);
+
+        if (!username.equals(borrowedBy)) {
+            JOptionPane.showMessageDialog(this, "You can only return books you have borrowed.");
+            return;
+        }
+        try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
+            // Mark book as available
+            PreparedStatement ps1 = conn.prepareStatement("UPDATE books SET available = TRUE WHERE id = ?");
+            ps1.setInt(1, bookId);
+            ps1.executeUpdate();
+            // Update borrow record as returned
+            PreparedStatement ps2 = conn.prepareStatement(
+                "UPDATE borrows SET returned_at = CURRENT_TIMESTAMP WHERE book_id = ? AND user_id = ? AND returned_at IS NULL"
+            );
+            ps2.setInt(1, bookId);
+            ps2.setInt(2, userId);
+            ps2.executeUpdate();
+            JOptionPane.showMessageDialog(this, "Book returned successfully!");
+            fetchBooks();
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(this, "Error returning book: " + ex.getMessage());
+        }
+    }
+
+    // Now authenticate returns user id and is_admin
+    private static Object[] authenticate(String username) {
+        try (Connection conn = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD);
+             PreparedStatement ps = conn.prepareStatement("SELECT id, is_admin FROM users WHERE username=?")) {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return new Object[]{rs.getInt("id"), rs.getBoolean("is_admin")};
+                }
+            }
+        } catch (SQLException ex) {
+            JOptionPane.showMessageDialog(null, "Database error: " + ex.getMessage());
+        }
+        return null;
+    }
+
+    // Main method
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(() -> {
+            try { Class.forName("com.mysql.cj.jdbc.Driver"); } catch (ClassNotFoundException e) {}
+
+            String[] users = {"Admin", "Student"};
+            String username = (String) JOptionPane.showInputDialog(
+                    null, "Login as:", "Library Login",
+                    JOptionPane.PLAIN_MESSAGE, null, users, users[0]);
+            if (username == null) System.exit(0);
+
+            Object[] login = authenticate(username);
+            if (login != null) {
+                int userId = (int) login[0];
+                boolean isAdmin = (boolean) login[1];
+                new LibraryApp(userId, username, isAdmin).setVisible(true);
+            } else {
+                JOptionPane.showMessageDialog(null, "Invalid user!");
+                System.exit(0);
+            }
+        });
+    }
+}
